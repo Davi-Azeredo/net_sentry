@@ -1,24 +1,99 @@
-from fastapi import FastAPI
+import os
+import asyncio
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Security, Request, Depends
+from fastapi.security import APIKeyHeader
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
 
-# Metadados da API
+# Importar lógica
+from core.ssl_checker import SSLChecker
+from core.scanner import PortScanner
+from models.schemas import SecurityReport, SSLData
+
+# 1. Carregar variáveis de ambiente
+load_dotenv()
+
+# 2. Configurar Rate Limiter (Anti-DDoS)
+# Usa o IP de quem chama para contar os pedidos
+limiter = Limiter(key_func=get_remote_address)
+
+# 3. Configuração de Segurança da API
+RAPID_SECRET = os.getenv("RAPID_API_SECRET")
+# Define que esperamos um header chamado 'X-RapidAPI-Proxy-Secret'
+api_key_header = APIKeyHeader(name="X-RapidAPI-Proxy-Secret", auto_error=False)
+
+async def verify_rapidapi_token(api_key: str = Security(api_key_header)):
+    """
+    Função Guardiã: Verifica se o pedido vem mesmo do RapidAPI.
+    Se estivermos em modo 'dev', permitimos passar sem chave para testes locais.
+    """
+    if os.getenv("ENV") == "dev":
+        return True
+        
+    if api_key != RAPID_SECRET:
+        raise HTTPException(
+            status_code=403, 
+            detail="Acesso Negado: Pedido não autorizado pelo Gateway."
+        )
+    return True
+
+# 4. Inicializar App (Sem docs em produção para camuflagem)
 app = FastAPI(
-    title="NetSentry API",
-    description="API de verificação de segurança de domínios e SSL.",
-    version="0.1.0"
+    title="NetSentry",
+    docs_url=None if os.getenv("ENV") == "prod" else "/docs",
+    redoc_url=None if os.getenv("ENV") == "prod" else "/redoc"
 )
 
-# Rota Raiz (GET /)
+# Registar o handler de erro do Rate Limit
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+# Instanciar ferramentas
+ssl_checker = SSLChecker()
+port_scanner = PortScanner()
+
 @app.get("/")
 def read_root():
-    """
-    Health Check: Serve para saber se a API está online.
-    """
-    return {"status": "online", "message": "NetSentry está operacional!"}
+    return {"status": "System Operational"}
 
-# Rota de Teste (GET /hello/{nome})
-@app.get("/hello/{name}")
-def say_hello(name: str):
+@app.post("/analyze", response_model=SecurityReport)
+@limiter.limit("5/minute") # Limite Físico: Máximo 5 scans por minuto por IP
+async def analyze_domain(
+    request: Request, 
+    payload: dict, # Recebe JSON: {"domain": "google.com"}
+    authorized: bool = Depends(verify_rapidapi_token) # Injeta a segurança
+):
     """
-    Endpoint de demonstração. Recebe um nome e devolve saudação.
+    Scan completo: SSL + Portas.
+    Protegido por Autenticação e Rate Limit.
     """
-    return {"message": f"Olá, {name}! Bem-vindo à tua primeira API."}
+    domain_raw = payload.get("domain", "")
+    if not domain_raw:
+        raise HTTPException(status_code=400, detail="Domain required")
+
+    # Limpeza
+    clean_domain = domain_raw.replace("https://", "").replace("http://", "").split("/")[0]
+
+    # --- Execução Paralela (SSL + Port Scan) ---
+    # O SSL Checker é síncrono (bloqueante), então corremos num thread separado
+    # O Port Scanner já é assíncrono
+    
+    loop = asyncio.get_event_loop()
+    
+    # Executa SSL num thread pool para não parar o servidor
+    future_ssl = loop.run_in_executor(None, ssl_checker.get_certificate_details, clean_domain)
+    # Executa Port Scan nativamente
+    future_ports = port_scanner.scan(clean_domain)
+
+    # Espera pelos dois ao mesmo tempo
+    ssl_result, open_ports = await asyncio.gather(future_ssl, future_ports)
+
+    # Monta relatório
+    from datetime import datetime
+    return SecurityReport(
+        domain=clean_domain,
+        scan_date=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        ssl_info=SSLData(**ssl_result),
+    )
