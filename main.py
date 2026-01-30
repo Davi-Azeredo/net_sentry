@@ -80,14 +80,15 @@ async def analyze_domain(
     # O SSL Checker é síncrono (bloqueante), então corremos num thread separado
     # O Port Scanner já é assíncrono
     
+    # --- Execução Paralela (SSL + Port Scan) ---
     loop = asyncio.get_event_loop()
     
-    # Executa SSL num thread pool para não parar o servidor
+    # run_in_executor envia funções pesadas para threads separadas para não travar a API
     future_ssl = loop.run_in_executor(None, ssl_checker.get_certificate_details, clean_domain)
-    # Executa Port Scan nativamente
-    future_ports = port_scanner.scan(clean_domain)
+    # AQUI MUDOU: O scanner.scan agora corre num executor também
+    future_ports = loop.run_in_executor(None, port_scanner.scan, clean_domain)
 
-    # Espera pelos dois ao mesmo tempo
+    # Esperamos pelos dois resultados
     ssl_result, open_ports = await asyncio.gather(future_ssl, future_ports)
 
     # Monta relatório
@@ -96,4 +97,5 @@ async def analyze_domain(
         domain=clean_domain,
         scan_date=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         ssl_info=SSLData(**ssl_result),
+        open_ports=open_ports
     )

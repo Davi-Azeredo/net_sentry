@@ -21,7 +21,13 @@ class SSLChecker:
 
         try:
             # Tenta conectar com timeout de 3 segundos (para não encravar a API)
-            with socket.create_connection((hostname, 443), timeout=3.0) as sock:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(3.0) # Timeout manual
+                
+                # Conecta manualmente
+                sock.connect((hostname, 443))
+                
+                # Wrap no socket para SSL
                 with context.wrap_socket(sock, server_hostname=hostname) as ssock:
                     # Obtém o certificado em formato dicionário
                     cert = ssock.getpeercert()

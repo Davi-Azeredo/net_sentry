@@ -14,4 +14,4 @@ class SecurityReport(BaseModel):
     domain: str
     scan_date: str
     ssl_info: SSLData
-    open_ports: List[int] = []
+    open_ports: list[int] = []
