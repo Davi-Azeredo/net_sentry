@@ -1,0 +1,22 @@
+# --- Python Bytecode (Lixo gerado automaticamente) ---
+__pycache__/
+*.py[cod]
+*$py.class
+
+# --- Virtual Environments (As bibliotecas pesadas) ---
+venv/
+env/
+.venv/
+
+# --- Variáveis de Ambiente & Segredos (CRÍTICO) ---
+# Aqui ficam passwords e chaves de API. NUNCA enviar para o GitHub.
+.env
+.env.local
+
+# --- IDEs e Editores ---
+.vscode/
+.idea/
+.DS_Store
+
+# --- Logs ---
+*.log
